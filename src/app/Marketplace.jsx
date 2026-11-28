@@ -28,6 +28,7 @@ import {
   deleteDoc,
   onSnapshot
 } from 'firebase/firestore';
+import { supabase } from '@/lib/supabase';
 
 // ============================================================================
 // FIREBASE INITIALIZATION (Safe & Resilient for Live Persistence)
@@ -47,6 +48,22 @@ try {
 } catch (err) {
   console.warn('Firebase initialization skipped, running in reactive memory mode:', err);
 }
+
+const toMarketplaceUser = (profile) => ({
+  id: profile.id,
+  name: profile.full_name,
+  email: profile.email || '',
+  city: profile.city || 'თბილისი',
+  district: profile.district || '',
+  bio: profile.bio || '',
+  joinedDate: profile.created_at?.slice(0, 10) || '',
+  rating: Number(profile.rating || 5),
+  reviewsCount: 0,
+  completedDeals: 0,
+  role: profile.role === 'admin' ? 'admin' : 'user',
+  status: profile.is_suspended ? 'suspended' : 'active',
+  avatarColor: '#F97316'
+});
 
 // ============================================================================
 // STRICT 15 CATEGORIES & SUBCATEGORIES (NO CARS, NO REAL ESTATE)
@@ -852,7 +869,7 @@ export default function App() {
 
   // Core Marketplace Data State
   const [users, setUsers] = useState(INITIAL_USERS);
-  const [currentUser, setCurrentUser] = useState(INITIAL_USERS[0]); // Logged in by default as Giorgi for instant testing, can switch/logout anytime
+  const [currentUser, setCurrentUser] = useState(null);
   const [listings, setListings] = useState(INITIAL_LISTINGS);
   const [favorites, setFavorites] = useState(['lst-102', 'lst-108']);
   const [recentlyViewed, setRecentlyViewed] = useState(['lst-101', 'lst-103', 'lst-106']);
@@ -939,6 +956,53 @@ export default function App() {
     );
     return () => unsub();
   }, [fbUser]);
+
+  useEffect(() => {
+    if (!supabase) return;
+
+    let active = true;
+
+    const syncProfile = async (authUser) => {
+      if (!authUser) {
+        if (active) setCurrentUser(null);
+        return;
+      }
+
+      try {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', authUser.id)
+          .single();
+        if (error) throw error;
+
+        const profile = toMarketplaceUser(data);
+        if (active) {
+          setCurrentUser(profile);
+          setUsers((previous) => [profile, ...previous.filter((user) => user.id !== profile.id)]);
+        }
+      } catch (error) {
+        console.error('Could not load the signed-in user profile:', error);
+        if (active) setCurrentUser(null);
+      }
+    };
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      window.setTimeout(() => void syncProfile(session?.user || null), 0);
+    });
+
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) throw error;
+      return syncProfile(data.session?.user || null);
+    }).catch((error) => {
+      console.error('Could not restore the sign-in session:', error);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   // ==========================================================================
   // COMPUTED FILTERED & SORTED LISTINGS
@@ -3366,9 +3430,27 @@ export default function App() {
       showToast('განცხადება წაიშალა', 'info');
     };
 
-    const handleSaveProfile = (e) => {
+    const handleSaveProfile = async (e) => {
       e.preventDefault();
-      const updated = { ...currentUser, name: editName, city: editCity, bio: editBio };
+      if (!supabase) {
+        showToast('პროფილის შესანახად სერვერი ჯერ არ არის დაკავშირებული', 'error');
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from('profiles')
+        .update({ full_name: editName, city: editCity, bio: editBio })
+        .eq('id', currentUser.id)
+        .select('*')
+        .single();
+
+      if (error) {
+        showToast('პროფილის შენახვა ვერ მოხერხდა', 'error');
+        console.error('Could not save the user profile:', error);
+        return;
+      }
+
+      const updated = toMarketplaceUser(data);
       setCurrentUser(updated);
       setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? updated : u)));
       showToast('პროფილის მონაცემები შენახულია!');
@@ -3406,7 +3488,14 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => {
+              onClick={async () => {
+                if (supabase) {
+                  const { error } = await supabase.auth.signOut();
+                  if (error) {
+                    showToast('სისტემიდან გამოსვლა ვერ მოხერხდა', 'error');
+                    return;
+                  }
+                }
                 setCurrentUser(null);
                 showToast('თქვენ გამოხვედით სისტემიდან', 'info');
                 setActivePage('home');
@@ -3989,47 +4078,92 @@ vercel --prod     # Deploy to Vercel`}
 
     if (!authModalOpen) return null;
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
       e.preventDefault();
-      if (authMode === 'reset') {
-        showToast('პაროლის აღდგენის ბმული გაიგზავნა თქვენს ელ-ფოსტაზე');
-        setAuthModalOpen(false);
+      if (!supabase) {
+        showToast('რეგისტრაციის სერვერი ჯერ არ არის კონფიგურირებული', 'error');
         return;
       }
-      if (authMode === 'register') {
-        if (!name.trim() || !email.trim()) {
-          showToast('შეავსეთ სახელი და ელ-ფოსტა', 'error');
+
+      try {
+        const normalizedEmail = email.trim().toLowerCase();
+
+        if (authMode === 'reset') {
+          const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+            redirectTo: window.location.origin
+          });
+          if (error) throw error;
+
+          setAuthModalOpen(false);
+          showToast('პაროლის აღდგენის ბმული გაიგზავნა ელ-ფოსტაზე');
           return;
         }
-        const newUser = {
-          id: `user-${Date.now()}`,
-          name: name.trim(),
-          email: email.trim(),
-          city,
-          district: city === 'თბილისი' ? 'საბურთალო' : '',
-          bio: 'ახალი წევრი გაცვლა ⇄ გამოცვლა-ზე',
-          joinedDate: new Date().toISOString().split('T')[0],
-          rating: 5.0,
-          reviewsCount: 0,
-          completedDeals: 0,
-          role: 'user',
-          status: 'active',
-          avatarColor: '#F97316'
-        };
-        setUsers((prev) => [...prev, newUser]);
-        setCurrentUser(newUser);
-        setAuthModalOpen(false);
-        showToast(`კეთილი იყოს თქვენი მობრძანება, ${newUser.name}!`);
-      } else {
-        const found =
-          users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase()) || users[0];
-        if (found.status === 'suspended') {
+
+        if (authMode === 'register') {
+          const { data, error } = await supabase.auth.signUp({
+            email: normalizedEmail,
+            password,
+            options: {
+              data: { full_name: name.trim(), city }
+            }
+          });
+          if (error) throw error;
+
+          setAuthModalOpen(false);
+          if (!data.session || !data.user) {
+            showToast('ანგარიშის გასააქტიურებლად დაადასტურეთ ელ-ფოსტა', 'info');
+            return;
+          }
+
+          const { data: profile, error: profileError } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', data.user.id)
+            .single();
+          if (profileError) throw profileError;
+
+          const newUser = toMarketplaceUser(profile);
+          if (newUser.status === 'suspended') {
+            await supabase.auth.signOut();
+            setCurrentUser(null);
+            showToast('ეს ანგარიში დროებით შეჩერებულია ადმინისტრატორის მიერ', 'error');
+            return;
+          }
+
+          setUsers((previous) => [newUser, ...previous.filter((user) => user.id !== newUser.id)]);
+          setCurrentUser(newUser);
+          showToast(`კეთილი იყოს თქვენი მობრძანება, ${newUser.name}!`);
+          return;
+        }
+
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password
+        });
+        if (error) throw error;
+
+        const { data: profile, error: profileError } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', data.user.id)
+          .single();
+        if (profileError) throw profileError;
+
+        const signedInUser = toMarketplaceUser(profile);
+        if (signedInUser.status === 'suspended') {
+          await supabase.auth.signOut();
+          setCurrentUser(null);
           showToast('ეს ანგარიში დროებით შეჩერებულია ადმინისტრატორის მიერ', 'error');
           return;
         }
-        setCurrentUser(found);
+
+        setUsers((previous) => [signedInUser, ...previous.filter((user) => user.id !== signedInUser.id)]);
+        setCurrentUser(signedInUser);
         setAuthModalOpen(false);
-        showToast(`მოგესალმებით, ${found.name}!`);
+        showToast(`მოგესალმებით, ${signedInUser.name}!`);
+      } catch (error) {
+        console.error('Authentication request failed:', error);
+        showToast(error?.message || 'ოპერაცია ვერ შესრულდა. სცადეთ თავიდან.', 'error');
       }
     };
 
@@ -4094,6 +4228,7 @@ vercel --prod     # Deploy to Vercel`}
                 <input
                   type="password"
                   required
+                  minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
@@ -4130,29 +4265,6 @@ vercel --prod     # Deploy to Vercel`}
                 : 'აღდგენის ბმულის გაგზავნა'}
             </button>
           </form>
-
-          {/* Instant Demo Account Switcher */}
-          <div className="pt-3 border-t border-slate-100">
-            <p className="text-[11px] font-bold text-slate-400 uppercase mb-2">
-              სწრაფი დემო შესვლა (1 დაჭერით):
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {users.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => {
-                    setCurrentUser(u);
-                    setAuthModalOpen(false);
-                    showToast(`შესული ხართ როგორც: ${u.name}`);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700"
-                >
-                  {u.name} {u.role === 'admin' ? '(Admin)' : ''}
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="flex items-center justify-between text-xs pt-1">
             {authMode === 'login' ? (
