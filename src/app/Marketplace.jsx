@@ -4104,6 +4104,7 @@ vercel --prod     # Deploy to Vercel`}
             email: normalizedEmail,
             password,
             options: {
+              emailRedirectTo: window.location.origin,
               data: { full_name: name.trim(), city }
             }
           });
