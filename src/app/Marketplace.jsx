@@ -987,7 +987,11 @@ export default function App() {
       }
     };
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthMode('update');
+        setAuthModalOpen(true);
+      }
       window.setTimeout(() => void syncProfile(session?.user || null), 0);
     });
 
@@ -4099,6 +4103,16 @@ vercel --prod     # Deploy to Vercel`}
           return;
         }
 
+        if (authMode === 'update') {
+          const { error } = await supabase.auth.updateUser({ password });
+          if (error) throw error;
+
+          setAuthModalOpen(false);
+          setAuthMode('login');
+          showToast('პაროლი წარმატებით შეიცვალა');
+          return;
+        }
+
         if (authMode === 'register') {
           const { data, error } = await supabase.auth.signUp({
             email: normalizedEmail,
@@ -4187,6 +4201,8 @@ vercel --prod     # Deploy to Vercel`}
                 ? 'ანგარიშზე შესვლა'
                 : authMode === 'register'
                 ? 'უფასო რეგისტრაცია'
+                : authMode === 'update'
+                ? 'ახალი პაროლის დაყენება'
                 : 'პაროლის აღდგენა'}
             </h2>
             <p className="text-xs text-slate-500 mt-1">
@@ -4225,7 +4241,9 @@ vercel --prod     # Deploy to Vercel`}
 
             {authMode !== 'reset' && (
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">პაროლი</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {authMode === 'update' ? 'ახალი პაროლი' : 'პაროლი'}
+                </label>
                 <input
                   type="password"
                   required
@@ -4263,12 +4281,15 @@ vercel --prod     # Deploy to Vercel`}
                 ? 'შესვლა'
                 : authMode === 'register'
                 ? 'რეგისტრაცია'
+                : authMode === 'update'
+                ? 'ახალი პაროლის შენახვა'
                 : 'აღდგენის ბმულის გაგზავნა'}
             </button>
           </form>
 
-          <div className="flex items-center justify-between text-xs pt-1">
-            {authMode === 'login' ? (
+          {authMode !== 'update' && (
+            <div className="flex items-center justify-between text-xs pt-1">
+              {authMode === 'login' ? (
               <>
                 <button
                   type="button"
@@ -4285,16 +4306,17 @@ vercel --prod     # Deploy to Vercel`}
                   პაროლის აღდგენა
                 </button>
               </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAuthMode('login')}
-                className="font-bold text-[#0F2537] hover:underline"
-              >
-                უკვე გაქვთ ანგარიში? შესვლა
-              </button>
-            )}
-          </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('login')}
+                  className="font-bold text-[#0F2537] hover:underline"
+                >
+                  უკვე გაქვთ ანგარიში? შესვლა
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
