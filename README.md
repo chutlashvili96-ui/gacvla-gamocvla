@@ -1,5 +1,7 @@
 # Gacvla Gamocvla
 
+Georgian Marketplace — Buy, Sell, Exchange & Give Away.
+
 A listings application built with Next.js, React, TypeScript, and Supabase.
 
 ## Getting started
